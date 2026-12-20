@@ -163,3 +163,17 @@ test('short, dense and top-row video notes retain distinct two-line labels',()=>
     }
   }
 });
+
+test('WebKit AAC preserves the ES descriptor and trims Apple encoder delay',()=>{
+  const es=Uint8Array.of(3,128,128,128,34,0,0,0,4,128,128,128,20,64,20,0,24,0,0,0,0,0,0,0,0,0,5,128,128,128,2,18,16,6,128,128,128,1,2);
+  const m=mux(settings);
+  for(let i=0;i<m.frames;i++)m.add(true,{type:i?'delta':'key',timestamp:Math.round(i*1e6/30),byteLength:7},{description:Uint8Array.of(1,100,0,42)});
+  for(let i=0;i<m.packets+2;i++)m.add(false,{byteLength:4},{description:es});
+  assert.throws(()=>m.finish(),/帧数/);
+  m.add(false,{byteLength:4},{description:es});
+  const header=Buffer.from(m.finish());
+  const sound=boxes(child(header.subarray(0,-8),'moov')).filter(b=>b.type==='trak')[1].body;
+  assert.deepEqual(ints(child(sound,'edts','elst')),[0,1,4410,2112,65536]);
+  const start=sound.indexOf('esds')+8;
+  assert.deepEqual(sound.subarray(start,start+es.length),Buffer.from(es));
+});

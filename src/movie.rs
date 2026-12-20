@@ -147,6 +147,23 @@ pub fn show_folder() -> Result<(), String> {
         .map_err(|hr| format!("无法打开视频目录（0x{hr:08X}），请点击「复制路径」手动定位"))
 }
 
+#[cfg(target_os = "macos")]
+fn reveal_export(path: &std::path::Path, folder: &std::path::Path) -> Result<(), i32> {
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    if path.is_file() {
+        cmd.arg("-R").arg(path);
+    } else {
+        cmd.arg(folder);
+    }
+    let status = cmd.status().map_err(|e| e.raw_os_error().unwrap_or(-1))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(status.code().unwrap_or(-1))
+    }
+}
+
+#[cfg(windows)]
 // Run on a fresh STA thread, outside the WebView callback. Let the Windows
 // shell handle navigation without starting explorer.exe as an app child.
 fn reveal_export(path: &std::path::Path, folder: &std::path::Path) -> Result<(), i32> {
@@ -272,7 +289,7 @@ pub fn request(
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "opens Windows Explorer for a local exported video"]
+    #[ignore = "opens the system file manager for a local exported video"]
     fn reveal_existing_video() {
         let path = PathBuf::from(std::env::var_os("PHONALYZE_TEST_VIDEO").unwrap());
         assert!(path.is_file());

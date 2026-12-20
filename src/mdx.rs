@@ -22,9 +22,11 @@ const STRIDE: usize = SEGMENT - 2 * GUARD - FADE;
 const MODEL: &str = "UVR-MDX-NET-Voc_FT.onnx";
 const MODEL_HASH: &str = "534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111";
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn install(home: &Path) -> Result<(), String> {
-    use std::{env, os::windows::process::CommandExt, process::Command};
+    use std::process::Command;
+    #[cfg(windows)]
+    use std::{env, os::windows::process::CommandExt};
     runtime_path(home)?;
     let dir = home.join("models");
     fs::create_dir_all(&dir).map_err(|_| "无法写入模型目录")?;
@@ -33,13 +35,19 @@ pub fn install(home: &Path) -> Result<(), String> {
         return checked_model(home).map(|_| ());
     }
     let tmp = dir.join(format!("voc-{}.part", std::process::id()));
+    #[cfg(windows)]
     let curl = PathBuf::from(env::var_os("SystemRoot").ok_or("Windows 系统目录不可用")?)
         .join("System32/curl.exe");
+    #[cfg(target_os = "macos")]
+    let curl = "/usr/bin/curl";
     let result = (|| {
-        let status=Command::new(curl).creation_flags(0x08000000)
+        let mut command = Command::new(curl);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let status=command
             .args(["-q","--fail","--silent","--location","--proto","=https","--connect-timeout","20","--max-time","360","--max-filesize","70000000","-o"])
             .arg(&tmp).arg("https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Voc_FT.onnx")
-            .status().map_err(|_|"未找到 Windows curl，请手动安装模型")?;
+            .status().map_err(|_|"未找到 系统 curl，请手动安装模型")?;
         if !status.success() {
             return Err("下载未完成，请检查 GitHub 连接或手动安装模型".to_string());
         }
@@ -56,9 +64,23 @@ pub fn install(home: &Path) -> Result<(), String> {
 }
 
 pub fn available(home: &Path) -> bool {
-    home.join("models").join(MODEL).is_file() && home.join("onnxruntime.dll").is_file()
+    home.join("models").join(MODEL).is_file() && runtime_path(home).is_ok()
 }
 
+#[cfg(target_os = "macos")]
+fn runtime_path(_home: &Path) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("无法定位程序目录")?;
+    let path = if dir.ends_with("Contents/MacOS") {
+        dir.join("../Frameworks/libonnxruntime.dylib")
+    } else {
+        dir.join("libonnxruntime.dylib")
+    };
+    path.canonicalize()
+        .map_err(|_| "缺少 ONNX Runtime，请重新安装 Phonalyze。仍可使用快速分离。".into())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn runtime_path(home: &Path) -> Result<PathBuf, String> {
     let dll = home.join("onnxruntime.dll");
     if !dll.is_file() {
@@ -73,10 +95,10 @@ fn checked_model(home: &Path) -> Result<PathBuf, String> {
         std::io::ErrorKind::NotFound => {
             "找不到人声模型。请重启后选择「AI 人声分离」下载模型，或使用快速分离。".to_owned()
         }
-        _ => format!("无法读取 models\\{MODEL}，请检查文件权限。"),
+        _ => format!("无法读取 models/{MODEL}，请检查文件权限。"),
     })?;
     if format!("{:x}", Sha256::digest(&bytes)) != MODEL_HASH {
-        return Err(format!("模型校验失败。请手动移除程序目录中的 models\\{MODEL}，重启后选择「AI 人声分离」重新下载。"));
+        return Err(format!("模型校验失败。请手动移除数据目录中的 models/{MODEL}，重启后选择「AI 人声分离」重新下载。"));
     }
     Ok(path)
 }

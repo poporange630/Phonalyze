@@ -1,16 +1,19 @@
 #![cfg_attr(all(windows, not(feature = "smoke")), windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
     eprintln!(
-        "The desktop UI currently targets Windows. Run cargo test --lib to test the DSP engine."
+        "The desktop UI currently targets Windows and macOS. Run cargo test --lib to test the DSP engine."
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod movie;
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+mod mac_menu;
+
+#[cfg(any(windows, target_os = "macos"))]
 mod desktop {
     use std::{
         env,
@@ -25,12 +28,18 @@ mod desktop {
         dpi::LogicalSize,
         event::{Event, WindowEvent},
         event_loop::{ControlFlow, EventLoopBuilder},
-        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
-        window::{Icon, Theme, WindowBuilder},
+        window::{Theme, WindowBuilder},
     };
+    #[cfg(windows)]
+    use tao::{
+        platform::windows::{IconExtWindows, WindowBuilderExtWindows},
+        window::Icon,
+    };
+    #[cfg(windows)]
+    use wry::WebViewBuilderExtWindows;
     use wry::{
         http::{Request, Response},
-        RequestAsyncResponder, WebContext, WebViewBuilder, WebViewBuilderExtWindows,
+        RequestAsyncResponder, WebContext, WebViewBuilder,
     };
     const PAGE: &str = include_str!("../Phonalyze.html");
     const ORIGIN: &str = "https://phonalyze.localhost/";
@@ -67,17 +76,27 @@ mod desktop {
         let mut roots = Vec::new();
         if cfg!(feature = "smoke") {
             // A regular file cannot be used as a directory. Exercise fallback on every export.
-            roots.push(home.join("Phonalyze.exe/Exports"));
+            roots.push(env::current_exe().unwrap().join("Exports"));
             roots.push(env::temp_dir().join(format!("Phonalyze-test-{}", std::process::id())));
         } else {
-            if home.join("portable.ini").is_file() {
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(user) = env::var_os("HOME") {
+                    roots.push(PathBuf::from(user).join("Downloads/Phonalyze"));
+                }
                 roots.push(home.join("Exports"));
             }
-            if let Some(dir) = env::var_os("USERPROFILE") {
-                roots.push(PathBuf::from(dir).join("Downloads/Phonalyze"));
-            }
-            if let Some(dir) = env::var_os("LOCALAPPDATA") {
-                roots.push(PathBuf::from(dir).join("Phonalyze/Exports"));
+            #[cfg(windows)]
+            {
+                if home.join("portable.ini").is_file() {
+                    roots.push(home.join("Exports"));
+                }
+                if let Some(dir) = env::var_os("USERPROFILE") {
+                    roots.push(PathBuf::from(dir).join("Downloads/Phonalyze"));
+                }
+                if let Some(dir) = env::var_os("LOCALAPPDATA") {
+                    roots.push(PathBuf::from(dir).join("Phonalyze/Exports"));
+                }
             }
         }
         roots
@@ -267,36 +286,50 @@ mod desktop {
         }
     }
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-        let home = env::current_exe()?.parent().unwrap().to_owned();
-        let data = PathBuf::from(
-            env::var_os("LOCALAPPDATA").unwrap_or_else(|| env::temp_dir().into_os_string()),
-        )
-        .join("Phonalyze");
-        // A portable build can isolate WebView2 from a blocked system profile.
-        // Only opt in explicitly, never silently switch an existing library.
-        let portable = home.join("portable.ini").is_file() && !cfg!(feature = "smoke");
-        // WebView2 starts helper processes during construction. Give them a
-        // writable temp path independent of the shell's TEMP/TMP settings.
-        // Do this before starting any threads, leaving the profile untouched.
-        let local_temp = home.join("RuntimeTemp");
-        let temp = if portable && std::fs::create_dir_all(&local_temp).is_ok() {
-            local_temp
-        } else {
-            data.join("Temp")
+        #[cfg(windows)]
+        let (home, mut context) = {
+            let home = env::current_exe()?.parent().unwrap().to_owned();
+            let data = PathBuf::from(
+                env::var_os("LOCALAPPDATA").unwrap_or_else(|| env::temp_dir().into_os_string()),
+            )
+            .join("Phonalyze");
+            // A portable build can isolate WebView2 from a blocked system profile.
+            // Only opt in explicitly, never silently switch an existing library.
+            let portable = home.join("portable.ini").is_file() && !cfg!(feature = "smoke");
+            // WebView2 starts helper processes during construction. Give them a
+            // writable temp path independent of the shell's TEMP/TMP settings.
+            // Do this before starting any threads, leaving the profile untouched.
+            let local_temp = home.join("RuntimeTemp");
+            let temp = if portable && std::fs::create_dir_all(&local_temp).is_ok() {
+                local_temp
+            } else {
+                data.join("Temp")
+            };
+            if !cfg!(feature = "smoke") {
+                std::fs::create_dir_all(&temp)?;
+                env::set_var("TEMP", &temp);
+                env::set_var("TMP", &temp);
+            }
+            let profile = if cfg!(feature = "smoke") {
+                env::temp_dir().join(format!("Phonalyze-test-{}", std::process::id()))
+            } else if portable {
+                home.join("UserData")
+            } else {
+                data.join("WebView")
+            };
+            (home, WebContext::new(Some(profile)))
         };
-        if !cfg!(feature = "smoke") {
-            std::fs::create_dir_all(&temp)?;
-            env::set_var("TEMP", &temp);
-            env::set_var("TMP", &temp);
-        }
-        let profile = if cfg!(feature = "smoke") {
-            env::temp_dir().join(format!("Phonalyze-test-{}", std::process::id()))
-        } else if portable {
-            home.join("UserData")
-        } else {
-            data.join("WebView")
+        #[cfg(target_os = "macos")]
+        let home = {
+            let user = env::var_os("HOME").ok_or("无法定位用户目录")?;
+            #[cfg(feature = "smoke")]
+            let root = env::var_os("PHONALYZE_TEST_HOME").unwrap_or(user);
+            #[cfg(not(feature = "smoke"))]
+            let root = user;
+            PathBuf::from(root).join("Library/Application Support/Phonalyze")
         };
-        let mut context = WebContext::new(Some(profile));
+        #[cfg(target_os = "macos")]
+        let mut context = WebContext::new(None);
         let threads = thread::available_parallelism()
             .map_or(2, usize::from)
             .saturating_sub(1)
@@ -305,6 +338,7 @@ mod desktop {
             .num_threads(threads)
             .build_global();
         let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+        #[cfg(windows)]
         let icon = Icon::from_resource(1, None).ok();
         let minimum = LogicalSize::new(860u32, 640u32);
         let normal = LogicalSize::new(1440u32, 860u32);
@@ -325,22 +359,34 @@ mod desktop {
         });
         let window = WindowBuilder::new()
             .with_title("Phonalyze  ·  音高工作台")
-            .with_theme(Some(Theme::Dark))
+            .with_theme(Some(Theme::Dark));
+        #[cfg(windows)]
+        let window = window
             .with_window_icon(icon.clone())
-            .with_taskbar_icon(icon)
+            .with_taskbar_icon(icon);
+        let window = window
             .with_inner_size(initial)
             .with_min_inner_size(minimum)
-            .with_visible(false)
+            .with_visible(cfg!(all(target_os = "macos", feature = "smoke")))
             .build(&event_loop)?;
+        #[cfg(target_os = "macos")]
+        crate::mac_menu::install();
         let state: Active = Default::default();
         let init = format!(
-            "window.phonalyzeDesktop=Object.freeze({{version:'{}',mdx:{},threads:{},localDemo:{}}});",
+            "window.phonalyzeDesktop=Object.freeze({{version:'{}',mdx:{},threads:{},localDemo:{},macOS:{}}});",
             env!("CARGO_PKG_VERSION"),
             phonalyze::mdx::available(&home),
-            threads,cfg!(local_demo)
+            threads,cfg!(local_demo),cfg!(target_os="macos")
         );
-        let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_https_scheme(true)
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        // Keep the metronome and offline video jobs running when the window is covered.
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled);
+        #[cfg(windows)]
+        let builder = builder.with_https_scheme(true);
+        #[cfg(all(feature = "smoke", target_os = "macos"))]
+        let builder = builder.with_incognito(true);
+        let builder = builder
             .with_background_color((16, 17, 22, 255))
             .with_initialization_script(init)
             .with_url("phonalyze://localhost/")
@@ -466,7 +512,7 @@ fn startup_error(error: &dyn std::error::Error) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn main() {
     if let Err(e) = desktop::run() {
         #[cfg(feature = "smoke")]
@@ -474,5 +520,16 @@ fn main() {
         #[cfg(not(feature = "smoke"))]
         startup_error(e.as_ref());
         std::process::exit(1);
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "smoke")))]
+fn startup_error(error: &dyn std::error::Error) {
+    eprintln!("Phonalyze: {error}");
+    if let Some(home) = std::env::var_os("HOME") {
+        let _ = std::fs::write(
+            std::path::PathBuf::from(home).join("Library/Logs/Phonalyze.log"),
+            error.to_string(),
+        );
     }
 }

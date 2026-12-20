@@ -53,6 +53,9 @@ function createMovieMux({width,height,fps,rate,samples}) {
       u32(0x480000),u32(0x480000),u32(0),u16(1),zeros(32),u16(24),u16(65535),
       box('avcC',v.description),colr);
   }
+  // WebKit supplies the complete ES descriptor and Apple's AAC priming
+  // packets. Chromium supplies only AudioSpecificConfig.
+  const hasESDescriptor=()=>a.description?.[0]===3 && a.description.length>20;
   function aac(){
     const desc=(id,...parts)=>{
       const data=join(...parts);
@@ -60,7 +63,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
       return join(bytes(id,data.length),data);
     };
     const config=desc(4,bytes(0x40,0x15,0,0,0),u32(192000),u32(192000),desc(5,a.description));
-    const esds=full('esds',0,desc(3,u16(2),bytes(0),config,desc(6,bytes(2))));
+    const esds=full('esds',0,hasESDescriptor()?a.description:desc(3,u16(2),bytes(0),config,desc(6,bytes(2))));
     return box('mp4a',zeros(6),u16(1),zeros(8),u16(2),u16(16),zeros(4),u32(rate*65536),esds);
   }
   function trak(video){
@@ -76,7 +79,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
     }
     const tkhd=full('tkhd',7,zeros(8),u32(id),u32(0),u32(samples),zeros(12),
       u16(video?0:256),u16(0),matrix,u32(video?width*65536:0),u32(video?height*65536:0));
-    const edts=box('edts',full('elst',0,u32(1),u32(samples),u32(shift*step),u32(65536)));
+    const edts=box('edts',full('elst',0,u32(1),u32(samples),u32(video?shift*step:(hasESDescriptor()?2112:0)),u32(65536)));
     const mdhd=full('mdhd',0,zeros(8),u32(video?90000:rate),u32(count*step),u16(0x55c4),u16(0));
     const hdlr=full('hdlr',0,u32(0),ascii(video?'vide':'soun'),zeros(12),ascii(video?'Phonalyze Video':'Phonalyze Audio'),bytes(0));
     const dinf=box('dinf',full('dref',0,u32(1),full('url ',1)));
@@ -93,7 +96,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
   }
   function finish(){
     if(v.description?.[0]!==1 || !a.description?.length || v.keys[0]!==1)throw Error('缺少 H.264 或 AAC 编码信息');
-    if(v.sizes.length!==frames || a.sizes.length!==packets || new Set(v.order).size!==frames ||
+    if(v.sizes.length!==frames || a.sizes.length!==packets+(hasESDescriptor()?3:0) || new Set(v.order).size!==frames ||
       v.order.some(i=>i<0||i>=frames))throw Error('编码帧数不完整，请降低帧率重试');
     const mvhd=full('mvhd',0,zeros(8),u32(rate),u32(samples),u32(65536),u16(256),zeros(10),matrix,zeros(24),u32(3));
     const moov=box('moov',mvhd,trak(true),trak(false));

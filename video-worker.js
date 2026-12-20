@@ -40,14 +40,14 @@ async function encodeMovie(project,sink,progress){
   const bitrate=Math.round((height*width/2073600)*(fps===60?15:10)*1e6);
   let videoConfig;
   if(typeof VideoEncoder==='undefined'||typeof AudioEncoder==='undefined'||typeof OffscreenCanvas==='undefined')
-    throw Error('当前环境缺少离线编码支持，请更新 WebView2 或使用新版 Edge / Chrome');
+    throw Error('当前环境缺少离线编码支持，请更新系统或浏览器');
   for(const codec of ['avc1.64002a','avc1.4d002a','avc1.42002a']){
     const config={codec,width,height,framerate:fps,bitrate,latencyMode:'quality',avc:{format:'avc'}};
     if((await VideoEncoder.isConfigSupported(config)).supported){videoConfig=config;break}
   }
-  if(!videoConfig)throw Error('当前设备不支持此 H.264 规格，请尝试 720p、30 帧或更新 WebView2');
+  if(!videoConfig)throw Error('当前设备不支持此 H.264 规格，请尝试 720p、30 帧或更新系统或浏览器');
   if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported)
-    throw Error('系统未提供 AAC 编码器，请检查 Windows 媒体组件并更新 WebView2');
+    throw Error('系统未提供 AAC 编码器，请更新系统或浏览器');
   const canvas=new OffscreenCanvas(width,height);
   const draw=createVideoScene(canvas,project,project.art);
   let parts=[],size=0,error,videoCount=0;

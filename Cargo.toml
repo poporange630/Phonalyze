@@ -21,7 +21,7 @@ rayon = "1"
 sha2 = "0.10"
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 wry = { version = "0.53", default-features = false, features = ["os-webview", "protocol"] }
 tao = "0.34"
 
@@ -32,3 +32,8 @@ winresource = "0.1"
 codegen-units = 8
 opt-level = 3
 strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSMenu", "NSMenuItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSString"] }

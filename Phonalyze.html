@@ -3749,6 +3749,11 @@ initMusic();
   }
   async function write(key,item,signal,onCommit) {
     const conn=await db();
+    // WKWebView may stall an IndexedDB transaction with a File in a private store.
+    const file=item?.original;
+    const stored=file && native?.macOS ? {
+      bytes:await file.arrayBuffer(),name:file.name,type:file.type,lastModified:file.lastModified
+    } : file;
     signal?.throwIfAborted();
     return new Promise((ok,fail)=>{
       const tx=conn.transaction(['catalog','recordings'],'readwrite');
@@ -3761,7 +3766,7 @@ initMusic();
         if(item){
           const {name,duration,original,mode,sampleRate,chroma,frames,hop,voice,elapsed}=item;
           tx.objectStore('catalog').put({key,name,duration,mode,thumb:item.thumb,stamp:Date.now(),size:original.size+(voice?.byteLength||0)});
-          const last=tx.objectStore('recordings').put({original,mode,sampleRate,chroma,frames,hop,voice,elapsed,pitchRevision},key);
+          const last=tx.objectStore('recordings').put({original:stored,mode,sampleRate,chroma,frames,hop,voice,elapsed,pitchRevision},key);
           // IndexedDB starts committing as soon as this last success handler returns.
           last.onsuccess=()=>{if(!signal?.aborted){detach();onCommit?.()}};
         }else{
@@ -3837,7 +3842,7 @@ initMusic();
       finally { pending=false; }
     },220);
     try {
-      const response=await request(['analyze',token,method,data.sampleRate,channels].join('/'),{method:'POST',body:bytes});
+      const response=await request(['analyze',token,method,data.sampleRate,channels].join('/'),{method:'POST',body:native.macOS?await bytes.arrayBuffer():bytes});
       signal.throwIfAborted();
       if(!response.ok) throw new Error(await response.text());
       const body=await response.arrayBuffer();
@@ -3849,11 +3854,12 @@ initMusic();
     }
   }
 
-  // Previewing a stem preserves the original media as the master clock, so
-  // video, lyrics and seeking continue to use the same timeline.
+  // On macOS two independent media decoders can start hundreds of milliseconds
+  // apart. Switch the main source for audio so the UI and output share a clock.
+  // Video keeps its picture and uses a separate stem decoder.
   function createMonitor(audio,volume) {
     const player=$('stemAudio'), take=$('takeAudio');
-    let url=null,track,stem='mix';
+    let url=null,track,stem='mix',originalUrl=null;
     let referenceLevel=1,takeLevel=0;
     const group=$('stems');
     function level() {
@@ -3861,11 +3867,12 @@ initMusic();
       // Master volume/mute and stem changes must never undo a solo selection.
       const master=volume();
       // Keep the timeline running silently, and stop unused reference decoders.
-      audio.muted=stem!=='mix'||!master||!referenceLevel;
-      player.muted=stem==='mix'||!master||!referenceLevel;
+      const separate=stem!=='mix' && !originalUrl;
+      audio.muted=separate||!master||!referenceLevel;
+      player.muted=!separate||!master||!referenceLevel;
       take.muted=!master||!takeLevel;
-      audio.volume=stem==='mix'?master*referenceLevel:0;
-      player.volume=stem==='mix'?0:master*referenceLevel;
+      audio.volume=separate?0:master*referenceLevel;
+      player.volume=separate?master*referenceLevel:0;
       take.volume=master*takeLevel;
       if(player.muted)player.pause();
       else if(player.paused && !audio.seeking)play();
@@ -3892,26 +3899,48 @@ initMusic();
       const r=track.buffer?.numberOfChannels===2?track.buffer.getChannelData(1):null;
       return Music.wave(l,track.sampleRate,r,track.voice);
     }
-    function switchTo(which) {
-      if(which===stem) return;
-      player.pause();
-      if(url){URL.revokeObjectURL(url);url=null;}
+    function select(which) {
       stem=which;
-      if(which!=='mix') {
-        url=URL.createObjectURL(wav(which));
-        player.src=url;
-      }else {player.removeAttribute('src');player.load()}
       level();
       for(const b of group.children) b.setAttribute('aria-pressed',b.dataset.stem===which);
+    }
+    function switchTo(which) {
+      if(which===stem || (which!=='mix' && !track?.voice))return;
+      const old=url;
+      url=which==='mix'?null:URL.createObjectURL(wav(which));
+      if(originalUrl || (native?.macOS && !track.video && !audio.videoWidth && !track.original?.type.startsWith('video/'))){
+        const resume=!audio.paused, pos=audio.currentTime, rate=audio.playbackRate;
+        originalUrl??=audio.src;
+        const source=url||originalUrl;
+        if(!url)originalUrl=null;
+        audio.src=source;
+        audio.currentTime=pos;
+        audio.playbackRate=rate;
+        select(which);
+        if(resume)audio.play().catch(e=>{
+          if(e.name!=='AbortError' && audio.src===source && url)switchTo('mix');
+        });
+      }else{
+        player.pause();
+        if(url)player.src=url;
+        else {player.removeAttribute('src');player.load()}
+        select(which);
+      }
+      if(old)URL.revokeObjectURL(old);
     }
     audio.addEventListener('playing',play);
     for(const type of ['pause','waiting','seeking','ended']) audio.addEventListener(type,()=>player.pause());
     audio.addEventListener('seeked',()=>{sync(true);if(!audio.paused)play()});
     audio.addEventListener('ratechange',()=>{player.playbackRate=audio.playbackRate});
-    audio.addEventListener('timeupdate',()=>sync());
+    if(!native?.macOS)audio.addEventListener('timeupdate',()=>sync());
     group.onclick=e=>{if(e.target.dataset.stem)switchTo(e.target.dataset.stem)};
-    return {level,mix,switchTo,wav,load(song){
-      switchTo('mix');track=song;
+    return {level,mix,switchTo,wav,get usingStemSource(){return !!originalUrl},load(song){
+      if(originalUrl){
+        URL.revokeObjectURL(url);
+        originalUrl=url=null;
+        select('mix');
+      }else switchTo('mix');
+      track=song;
       group.hidden=!song.voice;
       const name=song.demo?'主旋律':'人声';
       group.querySelector('[data-stem=vocal]').textContent=name;
@@ -3931,7 +3960,7 @@ initMusic();
       try{localStorage.setItem(storeKey,id)}catch{}
     }
     function offerDownload(){
-      showDialog('安装 AI 人声分离模型','<p>从 GitHub 的 TRvlvr/model_repo 下载约 67 MB 的 UVR-MDX-NET-Voc_FT 模型。应用会校验文件完整性，保存在程序的 models 文件夹中。下载后可离线使用，音频不会上传。</p><p>请遵守模型发布者的使用条款。也可关闭此窗口，继续使用快速分离。</p><div class="dialog-buttons"><button class="btn primary" id="getModel">下载并启用</button></div>');
+      showDialog('安装 AI 人声分离模型','<p>从 GitHub 的 TRvlvr/model_repo 下载约 67 MB 的 UVR-MDX-NET-Voc_FT 模型。应用会校验文件完整性，保存在 Phonalyze 的 models 文件夹中。下载后可离线使用，音频不会上传。</p><p>请遵守模型发布者的使用条款。也可关闭此窗口，继续使用快速分离。</p><div class="dialog-buttons"><button class="btn primary" id="getModel">下载并启用</button></div>');
       $('getModel').onclick=async()=>{
         if(installing)return;
         installing=true;
@@ -4012,6 +4041,8 @@ initMusic();
       const captured=++rev;
       read('recordings',item.key).then(async data=>{
         if(!data)throw new Error();
+        const file=data.original;
+        if(file?.bytes instanceof ArrayBuffer)data.original=new File([file.bytes],file.name,{type:file.type,lastModified:file.lastModified});
         if((native || data.mode==='web') && data.pitchRevision!==pitchRevision && s.prefs.remember && !busy && captured===rev && !s.live){
           queue.push({file:data.original,mode:data.mode,voice:data.voice,remember:true,controller:new AbortController(),select:true,resume:item.key});
           refreshQueue();processQueue();
@@ -5118,6 +5149,9 @@ function createMovieMux({width,height,fps,rate,samples}) {
       u32(0x480000),u32(0x480000),u32(0),u16(1),zeros(32),u16(24),u16(65535),
       box('avcC',v.description),colr);
   }
+  // WebKit supplies the complete ES descriptor and Apple's AAC priming
+  // packets. Chromium supplies only AudioSpecificConfig.
+  const hasESDescriptor=()=>a.description?.[0]===3 && a.description.length>20;
   function aac(){
     const desc=(id,...parts)=>{
       const data=join(...parts);
@@ -5125,7 +5159,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
       return join(bytes(id,data.length),data);
     };
     const config=desc(4,bytes(0x40,0x15,0,0,0),u32(192000),u32(192000),desc(5,a.description));
-    const esds=full('esds',0,desc(3,u16(2),bytes(0),config,desc(6,bytes(2))));
+    const esds=full('esds',0,hasESDescriptor()?a.description:desc(3,u16(2),bytes(0),config,desc(6,bytes(2))));
     return box('mp4a',zeros(6),u16(1),zeros(8),u16(2),u16(16),zeros(4),u32(rate*65536),esds);
   }
   function trak(video){
@@ -5141,7 +5175,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
     }
     const tkhd=full('tkhd',7,zeros(8),u32(id),u32(0),u32(samples),zeros(12),
       u16(video?0:256),u16(0),matrix,u32(video?width*65536:0),u32(video?height*65536:0));
-    const edts=box('edts',full('elst',0,u32(1),u32(samples),u32(shift*step),u32(65536)));
+    const edts=box('edts',full('elst',0,u32(1),u32(samples),u32(video?shift*step:(hasESDescriptor()?2112:0)),u32(65536)));
     const mdhd=full('mdhd',0,zeros(8),u32(video?90000:rate),u32(count*step),u16(0x55c4),u16(0));
     const hdlr=full('hdlr',0,u32(0),ascii(video?'vide':'soun'),zeros(12),ascii(video?'Phonalyze Video':'Phonalyze Audio'),bytes(0));
     const dinf=box('dinf',full('dref',0,u32(1),full('url ',1)));
@@ -5158,7 +5192,7 @@ function createMovieMux({width,height,fps,rate,samples}) {
   }
   function finish(){
     if(v.description?.[0]!==1 || !a.description?.length || v.keys[0]!==1)throw Error('缺少 H.264 或 AAC 编码信息');
-    if(v.sizes.length!==frames || a.sizes.length!==packets || new Set(v.order).size!==frames ||
+    if(v.sizes.length!==frames || a.sizes.length!==packets+(hasESDescriptor()?3:0) || new Set(v.order).size!==frames ||
       v.order.some(i=>i<0||i>=frames))throw Error('编码帧数不完整，请降低帧率重试');
     const mvhd=full('mvhd',0,zeros(8),u32(rate),u32(samples),u32(65536),u16(256),zeros(10),matrix,zeros(24),u32(3));
     const moov=box('moov',mvhd,trak(true),trak(false));
@@ -5742,14 +5776,14 @@ async function encodeMovie(project,sink,progress){
   const bitrate=Math.round((height*width/2073600)*(fps===60?15:10)*1e6);
   let videoConfig;
   if(typeof VideoEncoder==='undefined'||typeof AudioEncoder==='undefined'||typeof OffscreenCanvas==='undefined')
-    throw Error('当前环境缺少离线编码支持，请更新 WebView2 或使用新版 Edge / Chrome');
+    throw Error('当前环境缺少离线编码支持，请更新系统或浏览器');
   for(const codec of ['avc1.64002a','avc1.4d002a','avc1.42002a']){
     const config={codec,width,height,framerate:fps,bitrate,latencyMode:'quality',avc:{format:'avc'}};
     if((await VideoEncoder.isConfigSupported(config)).supported){videoConfig=config;break}
   }
-  if(!videoConfig)throw Error('当前设备不支持此 H.264 规格，请尝试 720p、30 帧或更新 WebView2');
+  if(!videoConfig)throw Error('当前设备不支持此 H.264 规格，请尝试 720p、30 帧或更新系统或浏览器');
   if(!(await AudioEncoder.isConfigSupported(audioConfig)).supported)
-    throw Error('系统未提供 AAC 编码器，请检查 Windows 媒体组件并更新 WebView2');
+    throw Error('系统未提供 AAC 编码器，请更新系统或浏览器');
   const canvas=new OffscreenCanvas(width,height);
   const draw=createVideoScene(canvas,project,project.art);
   let parts=[],size=0,error,videoCount=0;
@@ -6656,6 +6690,11 @@ if(typeof module!=='undefined')module.exports=filmProject;
     }
   };
   audio.onerror=()=>{
+    if(studio.monitor.usingStemSource){
+      studio.monitor.switchTo('mix');
+      toast('分轨播放失败，已切回原曲');
+      return;
+    }
     if(s.track?.original && !s.live) {
       const retry=wantsPlay;
       const track=s.track;
@@ -6960,8 +6999,9 @@ if(typeof module!=='undefined')module.exports=filmProject;
     if(window.phonalyzeDesktop){
       toast('正在保存…');
       try {
+        const payload=new Blob([name+'.'+ext,new Uint8Array(1),blob]);
         const response=await fetch('/engine/export',{method:'POST',headers:{'X-Phonalyze':'1'},
-          body:new Blob([name+'.'+ext,new Uint8Array(1),blob])});
+          body:window.phonalyzeDesktop.macOS?await payload.arrayBuffer():payload});
         const path=await response.text();
         if(!response.ok)throw Error(path);
         toast('已保存至 '+path,5500);

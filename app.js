@@ -271,6 +271,11 @@
     }
   };
   audio.onerror=()=>{
+    if(studio.monitor.usingStemSource){
+      studio.monitor.switchTo('mix');
+      toast('分轨播放失败，已切回原曲');
+      return;
+    }
     if(s.track?.original && !s.live) {
       const retry=wantsPlay;
       const track=s.track;
@@ -575,8 +580,9 @@
     if(window.phonalyzeDesktop){
       toast('正在保存…');
       try {
+        const payload=new Blob([name+'.'+ext,new Uint8Array(1),blob]);
         const response=await fetch('/engine/export',{method:'POST',headers:{'X-Phonalyze':'1'},
-          body:new Blob([name+'.'+ext,new Uint8Array(1),blob])});
+          body:window.phonalyzeDesktop.macOS?await payload.arrayBuffer():payload});
         const path=await response.text();
         if(!response.ok)throw Error(path);
         toast('已保存至 '+path,5500);

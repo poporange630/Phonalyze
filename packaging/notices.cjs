@@ -6,8 +6,9 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 
 const root = path.resolve(__dirname, '..');
-const output = path.join(root, 'dist', 'Phonalyze', 'THIRD-PARTY.txt');
-const target = 'x86_64-pc-windows-msvc';
+const mac=process.argv[2]==='--macos';
+const output = mac ? path.join(root,'dist','Phonalyze.app','Contents','Resources','THIRD-PARTY.txt') : path.join(root, 'dist', 'Phonalyze', 'THIRD-PARTY.txt');
+const target = mac ? 'aarch64-apple-darwin' : 'x86_64-pc-windows-msvc';
 function cargo(command, ...args) {
   return execFileSync(process.env.CARGO || 'cargo', [command, '--locked', '--offline', ...args],
     { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
@@ -31,10 +32,10 @@ if (!packages.length || packages.length !== included.size) throw Error('Incomple
 
 const index = [
   'Phonalyze — Third-party notices', '',
-  `Windows target: ${target}`,
+  `Build target: ${target}`,
   `Rust packages (including build dependencies): ${packages.length}`,
   'Each package lists its Cargo license declaration and numbered references to the texts below.',
-  'Identical texts appear once. Additional notices cover the native WebView2 loader.', '',
+  'Identical texts appear once.', '',
   'PACKAGE INDEX',
 ];
 const documents = new Map();
@@ -78,6 +79,9 @@ for (const pkg of packages) {
     || (pkg.license_file && path.resolve(dir, file) === path.resolve(dir, pkg.license_file)));
   for (const file of licenses) add(file, read(dir, file));
   if (pkg.repository === 'https://github.com/wravery/webview2-rs') webview2(pkg, dir);
+  else if (mac && pkg.repository === 'https://github.com/madsmtm/objc2') {
+    add('objc2 workspace LICENSE.md', read(__dirname,'objc2.LICENSE'));
+  }
   else if (!licenses.some(file => !file.includes('/'))) throw Error(`Missing license file for ${key(pkg)}`);
 
   // Some crates also credit contributors or third parties in Rust source headers.

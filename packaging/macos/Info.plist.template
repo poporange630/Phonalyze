@@ -11,7 +11,7 @@
   <key>CFBundleIconFile</key>
   <string>Phonalyze.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.lululu0515.phonalyze</string>
+  <string>io.github.poporange630.Phonalyze</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>

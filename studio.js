@@ -66,6 +66,11 @@
   }
   async function write(key,item,signal,onCommit) {
     const conn=await db();
+    // WKWebView may stall an IndexedDB transaction with a File in a private store.
+    const file=item?.original;
+    const stored=file && native?.platform==='macos' ? {
+      bytes:await file.arrayBuffer(),name:file.name,type:file.type,lastModified:file.lastModified
+    } : file;
     signal?.throwIfAborted();
     return new Promise((ok,fail)=>{
       const tx=conn.transaction(['catalog','recordings'],'readwrite');
@@ -78,7 +83,7 @@
         if(item){
           const {name,duration,original,mode,sampleRate,chroma,frames,hop,voice,elapsed}=item;
           tx.objectStore('catalog').put({key,name,duration,mode,thumb:item.thumb,stamp:Date.now(),size:original.size+(voice?.byteLength||0)});
-          const last=tx.objectStore('recordings').put({original,mode,sampleRate,chroma,frames,hop,voice,elapsed,pitchRevision},key);
+          const last=tx.objectStore('recordings').put({original:stored,mode,sampleRate,chroma,frames,hop,voice,elapsed,pitchRevision},key);
           // IndexedDB starts committing as soon as this last success handler returns.
           last.onsuccess=()=>{if(!signal?.aborted){detach();onCommit?.()}};
         }else{
@@ -188,11 +193,12 @@
     }
   }
 
-  // Previewing a stem preserves the original media as the master clock, so
-  // video, lyrics and seeking continue to use the same timeline.
+  // On macOS two independent media decoders can start hundreds of milliseconds
+  // apart. Switch the main source for audio so the UI and output share a clock.
+  // Video keeps its picture and uses a separate stem decoder.
   function createMonitor(audio,volume) {
     const player=$('stemAudio'), take=$('takeAudio');
-    let url=null,track,stem='mix';
+    let url=null,track,stem='mix',originalUrl=null;
     let referenceLevel=1,takeLevel=0;
     const group=$('stems');
     function level() {
@@ -200,11 +206,12 @@
       // Master volume/mute and stem changes must never undo a solo selection.
       const master=volume();
       // Keep the timeline running silently, and stop unused reference decoders.
-      audio.muted=stem!=='mix'||!master||!referenceLevel;
-      player.muted=stem==='mix'||!master||!referenceLevel;
+      const separate=stem!=='mix' && !originalUrl;
+      audio.muted=separate||!master||!referenceLevel;
+      player.muted=!separate||!master||!referenceLevel;
       take.muted=!master||!takeLevel;
-      audio.volume=stem==='mix'?master*referenceLevel:0;
-      player.volume=stem==='mix'?0:master*referenceLevel;
+      audio.volume=separate?0:master*referenceLevel;
+      player.volume=separate?master*referenceLevel:0;
       take.volume=master*takeLevel;
       if(player.muted)player.pause();
       else if(player.paused && !audio.seeking)play();
@@ -231,26 +238,48 @@
       const r=track.buffer?.numberOfChannels===2?track.buffer.getChannelData(1):null;
       return Music.wave(l,track.sampleRate,r,track.voice);
     }
-    function switchTo(which) {
-      if(which===stem) return;
-      player.pause();
-      if(url){URL.revokeObjectURL(url);url=null;}
+    function select(which) {
       stem=which;
-      if(which!=='mix') {
-        url=URL.createObjectURL(wav(which));
-        player.src=url;
-      }else {player.removeAttribute('src');player.load()}
       level();
       for(const b of group.children) b.setAttribute('aria-pressed',b.dataset.stem===which);
+    }
+    function switchTo(which) {
+      if(which===stem || (which!=='mix' && !track?.voice))return;
+      const old=url;
+      url=which==='mix'?null:URL.createObjectURL(wav(which));
+      if(originalUrl || (native?.platform==='macos' && !track.video && !audio.videoWidth && !track.original?.type.startsWith('video/'))){
+        const resume=!audio.paused, pos=audio.currentTime, rate=audio.playbackRate;
+        originalUrl??=audio.src;
+        const source=url||originalUrl;
+        if(!url)originalUrl=null;
+        audio.src=source;
+        audio.currentTime=pos;
+        audio.playbackRate=rate;
+        select(which);
+        if(resume)audio.play().catch(e=>{
+          if(e.name!=='AbortError' && audio.src===source && url)switchTo('mix');
+        });
+      }else{
+        player.pause();
+        if(url)player.src=url;
+        else {player.removeAttribute('src');player.load()}
+        select(which);
+      }
+      if(old)URL.revokeObjectURL(old);
     }
     audio.addEventListener('playing',play);
     for(const type of ['pause','waiting','seeking','ended']) audio.addEventListener(type,()=>player.pause());
     audio.addEventListener('seeked',()=>{sync(true);if(!audio.paused)play()});
     audio.addEventListener('ratechange',()=>{player.playbackRate=audio.playbackRate});
-    audio.addEventListener('timeupdate',()=>sync());
+    if(native?.platform!=='macos')audio.addEventListener('timeupdate',()=>sync());
     group.onclick=e=>{if(e.target.dataset.stem)switchTo(e.target.dataset.stem)};
-    return {level,mix,switchTo,wav,load(song){
-      switchTo('mix');track=song;
+    return {level,mix,switchTo,wav,get usingStemSource(){return !!originalUrl},load(song){
+      if(originalUrl){
+        URL.revokeObjectURL(url);
+        originalUrl=url=null;
+        select('mix');
+      }else switchTo('mix');
+      track=song;
       group.hidden=!song.voice;
       const name=song.demo?'主旋律':'人声';
       group.querySelector('[data-stem=vocal]').textContent=name;
@@ -352,6 +381,8 @@
       const captured=++rev;
       read('recordings',item.key).then(async data=>{
         if(!data)throw new Error();
+        const file=data.original;
+        if(file?.bytes instanceof ArrayBuffer)data.original=new File([file.bytes],file.name,{type:file.type,lastModified:file.lastModified});
         if((native || data.mode==='web') && data.pitchRevision!==pitchRevision && s.prefs.remember && !busy && captured===rev && !s.live){
           queue.push({file:data.original,mode:data.mode,voice:data.voice,remember:true,controller:new AbortController(),select:true,resume:item.key});
           refreshQueue();processQueue();

@@ -1,5 +1,7 @@
 # Phonalyze · 音高工作台
 
+> 本分支基于 [上游 v1.5.0](https://github.com/lululu0515/Phonalyze/releases/tag/v1.5.0)，保留社区 Mac 版的曲库标识和分轨播放修复。[下载 Apple Silicon 版](https://github.com/poporange630/Phonalyze/releases/latest)。
+
 在 Windows 与 macOS（Apple Silicon）上听一段歌，看清每个音从哪里起、在哪里滑动、最后落在哪个音高。Phonalyze 把人声分离、音高曲线、同步歌词和片段循环放在同一条时间轴上。进入「视频制作」还可以把分析结果生成横屏或竖屏 MP4。Rust 引擎在本机处理音频，无需注册账号。
 
 [版本说明与校验值](https://github.com/lululu0515/Phonalyze/releases/latest) · [外观与主题](#外观与主题) · [AI 人声分离模型](#安装-ai-人声分离模型可选) · [开发与构建](#开发与构建) · [参与贡献](CONTRIBUTING.md)
@@ -7,7 +9,7 @@
 | 系统 | 获取与安装 |
 | --- | --- |
 | Windows 10 / 11（x64） | 运行 [安装程序](https://github.com/lululu0515/Phonalyze/releases/latest/download/Phonalyze-Setup-x64.exe)，或完整解压 [便携 ZIP](https://github.com/lululu0515/Phonalyze/releases/latest/download/Phonalyze-Windows-x64.zip) 后打开 `Phonalyze.exe`。需要 [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)。 |
-| macOS 14 及以上（Apple Silicon） | 在 [发布页](https://github.com/lululu0515/Phonalyze/releases) 选择 `Phonalyze-macOS-arm64.dmg`，打开后将 `Phonalyze.app` 拖入「应用程序」。若当前版本还没有 Mac 安装包，可[从源码构建](#开发与构建)。 |
+| macOS 14 及以上（Apple Silicon） | 在 [Mac 版发布页](https://github.com/poporange630/Phonalyze/releases/latest) 选择 `Phonalyze-macOS-arm64.dmg`，打开后将 `Phonalyze.app` 拖入「应用程序」。[升级与构建说明](MACOS.md)。 |
 
 Windows 发布包默认未签名。macOS 默认使用本地签名，未经 Apple 公证。可将安装包的 SHA-256 与同一版本的 `SHA256SUMS.txt`（Windows）或 `SHA256SUMS-macOS.txt`（macOS）对照。若 macOS 拦截首次启动，确认来源可信后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。
 
@@ -170,7 +172,7 @@ Windows 用户也可在程序目录运行 `.\Install-Model.ps1`。已下载源�
 
 默认在本机曲库缓存导入文件副本、分析结果和可用的人声轨。关闭「导入后保存在本地曲库」后，新导入的单曲和配套歌词仅留在当前会话。移除曲库记录不会删除原始文件。卸载程序会保留用户数据和另行下载的模型。
 
-- **macOS**　系统 WebKit 管理曲库、歌词、进度和偏好，数据目录为 `~/Library/WebKit/io.github.lululu0515.phonalyze`。
+- **macOS**　系统 WebKit 管理曲库、歌词、进度和偏好，数据目录为 `~/Library/WebKit/io.github.poporange630.Phonalyze`。
 - **Windows**　默认保存在 `%LOCALAPPDATA%\Phonalyze\WebView`。在程序旁新建空文件 `portable.ini` 并重启，可切换到独立配置。曲库、设置和歌词保存在同级 `UserData` 文件夹，临时文件保存在 `RuntimeTemp`。请勿分享这两个目录。移走标记并重启即可切回系统目录，两个曲库不会自动同步。
 
 ### 分析限制

@@ -277,6 +277,11 @@
     }
   };
   audio.onerror=()=>{
+    if(studio.monitor.usingStemSource){
+      studio.monitor.switchTo('mix');
+      toast('分轨播放失败，已切回原曲');
+      return;
+    }
     if(s.track?.original && !s.live) {
       const retry=wantsPlay;
       const track=s.track;

@@ -481,7 +481,8 @@ mod desktop {
         let builder = WebViewBuilder::new_with_web_context(&mut context).with_https_scheme(true);
         #[cfg(target_os = "macos")]
         let builder = {
-            let b = WebViewBuilder::new();
+            let b = WebViewBuilder::new()
+                .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled);
             #[cfg(feature = "smoke")]
             let b = {
                 use wry::WebViewBuilderExtDarwin;

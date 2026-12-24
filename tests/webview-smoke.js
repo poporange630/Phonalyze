@@ -104,6 +104,8 @@
       return pcm.reduce((a,v)=>Math.max(a,Math.abs(v)),0);
     };
     function levels(...expected){
+      // On Mac the main audio element plays the selected stem directly.
+      if(window.phonalyzeDesktop.platform==='macos' && expected[1])expected=[expected[1],0,expected[2]];
       expect(outputs.every((el,i)=>el.muted===(expected[i]===0)),'mute routing '+expected);
       expect(outputs.every((el,i)=>Math.abs(el.volume-expected[i])<.001),'levels '+outputs.map(el=>el.volume)+' expected '+expected);
     }
@@ -246,7 +248,8 @@
       $('clickVolume').value=1;
       $('metroFree').click();
       await wait(()=>clicks.length>=3);
-      expect(Math.abs(clicks[2]-clicks[0]-1)<.04,'120 bpm timing');
+      report('Metronome '+clicks.join(',')+' '+document.visibilityState);
+      expect(Math.abs(clicks[2]-clicks[0]-1)<.04,'120 bpm timing '+clicks.join(','));
       $('metroFree').click();
       $('tempoAuto').click();
       expect($('bpm').value==='75','restore auto');
@@ -527,6 +530,55 @@
     await wait(()=>document.querySelector('.lib-open img')?.naturalWidth>0);
     $('shelfClose').click();
     report('MP3 lyrics and artwork OK');
+    if(window.phonalyzeDesktop.platform==='macos'){
+      // Two known tones exercise the actual decoder, not just the stem buttons.
+      const create=window.createDemo;
+      window.createDemo=()=>{
+        const data=create(),w=2*Math.PI*440/data.sampleRate;
+        for(let i=0;i<data.samples.length;i++){
+          data.voice[i]=.3*Math.sin(w*i);
+          data.samples[i]=data.voice[i]+.3*Math.sin(2*w*i);
+        }
+        return data;
+      };
+      $('help').click();$('loadDemo').click();
+      window.createDemo=create;
+      const main=$('media'),meter=meters[0],bins=new Float32Array(meter.frequencyBinCount);
+      meter.smoothingTimeConstant=0;
+      setSlider('volume',60);
+      const select=id=>document.querySelector('[data-stem='+id+']').click();
+      const tone=hz=>{
+        const bin=Math.round(hz*meter.fftSize/meter.context.sampleRate);
+        return Math.round(Math.max(...bins.slice(bin-1,bin+2)));
+      };
+      let seeks=0;
+      main.addEventListener('seeking',()=>seeks++);
+      select('vocal');
+      expect(main.paused,'changing a paused stem should not start playback');
+      $('play').click();
+      for(const id of ['vocal','backing','mix']){
+        const t=main.currentTime;
+        select(id);
+        await wait(()=>!main.paused && !main.seeking && main.currentTime>t+.35);
+        const before=seeks,first=main.currentTime;
+        for(let i=0;i<8;i++){
+          await new Promise(ok=>setTimeout(ok,125));
+          meter.getFloatFrequencyData(bins);
+          const v=tone(440),b=tone(880);
+          if(i===0)report(id+' 440/880 Hz (dB) '+v+'/'+b);
+          expect((id==='backing'?v< -55:v> -36) && (id==='vocal'?b< -55:b> -36),'stem output '+id+' '+v+'/'+b);
+        }
+        expect(seeks===before && main.currentTime>first+.4,'uninterrupted '+[id,t,main.currentTime,seeks,before,main.paused,main.playbackRate]);
+        if(id==='vocal'){
+          const target=main.currentTime+5;
+          $('play').click();$('forward').click();
+          await wait(()=>main.paused && !main.seeking && Math.abs(main.currentTime-target)<.2);
+          $('play').click();
+          await wait(()=>!main.paused && main.currentTime>target+.6);
+        }
+      }
+      $('play').click();
+    }
     report('Checked '+n+' import modes');report('OK');
   });
 })();
